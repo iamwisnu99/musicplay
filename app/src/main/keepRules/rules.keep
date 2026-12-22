@@ -1,0 +1,19 @@
+# Simpan metadata generik & anotasi (wajib untuk refleksi / JSON / serialisasi)
+-keepattributes Signature, InnerClasses, EnclosingMethod
+-keepattributes *Annotation*, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
+
+# Simpan model data & enum di paket data MusicPlay
+-keep class com.primadev.musicplay.data.** { *; }
+
+# Simpan class playback & service pemutar musik
+-keep class com.primadev.musicplay.playback.** { *; }
+
+# Media3 / ExoPlayer extension renderer reflection fallback
+-dontwarn androidx.media3.decoder.ffmpeg.**
+-dontwarn androidx.media3.decoder.flac.**
+-dontwarn androidx.media3.decoder.opus.**
+-dontwarn androidx.media3.decoder.vp9.**
+
+# JSON & TypeToken (apabila serialisasi DataStore/Gson/JSONObject digunakan)
+-keep class com.google.gson.reflect.TypeToken { *; }
+-keep class * extends com.google.gson.reflect.TypeToken
