@@ -2,13 +2,18 @@ package com.primadev.musicplay.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
+import android.os.Bundle
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.primadev.musicplay.data.Track
@@ -57,16 +62,27 @@ class PlayerController(
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _uiState.update { it.copy(isPlaying = isPlaying) }
+            val c = controller
+            _uiState.update {
+                it.copy(
+                    isPlaying = isPlaying,
+                    positionMs = c?.currentPosition?.coerceAtLeast(0L) ?: it.positionMs,
+                    durationMs = c?.duration?.takeIf { d -> d > 0L } ?: it.durationMs
+                )
+            }
             if (isPlaying) startPositionPolling() else stopPositionPolling()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            syncCurrentTrackFromPlayer()
+            syncFromController()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            syncCurrentTrackFromPlayer()
+            syncFromController()
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            syncFromController()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -82,6 +98,10 @@ class PlayerController(
             _uiState.update { it.copy(repeatMode = mapped) }
         }
 
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+            _uiState.update { it.copy(playbackSpeed = playbackParameters.speed) }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             val format = _uiState.value.currentTrack?.extension ?: "audio"
             emitToast("Gagal memutar $format — butuh decoder tambahan atau file rusak")
@@ -94,13 +114,26 @@ class PlayerController(
         val future = MediaController.Builder(context, token).buildAsync()
         controllerFuture = future
         future.addListener({
-            runCatching { future.get() }.getOrNull()?.let { mediaController ->
-                controller = mediaController
-                mediaController.addListener(listener)
-                syncCurrentTrackFromPlayer()
-                if (mediaController.isPlaying) startPositionPolling()
+            if (controllerFuture !== future) return@addListener
+            val mediaController = runCatching { future.get() }.getOrNull()
+            if (mediaController == null) {
+                controllerFuture = null
+                return@addListener
             }
+            controller = mediaController
+            mediaController.addListener(listener)
+            syncFromController(mediaController)
+            refreshNotificationFavorite()
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun refreshNotificationFavorite() {
+        val c = controller ?: return
+        if (!c.isConnected) return
+        c.sendCustomCommand(
+            SessionCommand(MusicPlaybackService.ACTION_REFRESH_FAVORITE, Bundle.EMPTY),
+            Bundle.EMPTY
+        )
     }
 
     fun playQueue(tracks: List<Track>, startIndex: Int) {
@@ -140,8 +173,7 @@ class PlayerController(
 
     fun jumpToQueueIndex(index: Int) {
         val c = controller ?: return
-        val queue = _uiState.value.queue
-        if (index !in queue.indices) return
+        if (index !in 0 until c.mediaItemCount) return
         c.seekToDefaultPosition(index)
         c.prepare()
         c.play()
@@ -163,6 +195,8 @@ class PlayerController(
             c.seekTo(0L)
         } else if (c.hasPreviousMediaItem()) {
             c.seekToPreviousMediaItem()
+        } else {
+            c.seekTo(0L)
         }
     }
 
@@ -223,20 +257,59 @@ class PlayerController(
         _toasts.tryEmit(message)
     }
 
-    private fun syncCurrentTrackFromPlayer() {
-        val c = controller ?: return
-        val idx = c.currentMediaItemIndex
-        val queue = _uiState.value.queue
-        val track = queue.getOrNull(idx)
-        val duration = c.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L
-        _uiState.update {
-            it.copy(
-                currentIndex = if (idx in queue.indices) idx else -1,
-                currentTrack = track ?: it.currentTrack,
-                durationMs = duration,
+    private fun syncFromController(target: MediaController? = controller) {
+        val c = target ?: return
+        val existingById = _uiState.value.queue.associateBy { it.id }
+        val count = c.mediaItemCount
+        val restoredQueue = if (count > 0) {
+            (0 until count).mapNotNull { i ->
+                val item = c.getMediaItemAt(i)
+                existingById[item.mediaId] ?: item.toTrackOrNull()
+            }
+        } else {
+            emptyList()
+        }
+
+        val rawIdx = c.currentMediaItemIndex
+        val currentItem = c.currentMediaItem
+        val activeTrack = currentItem?.let { item ->
+            existingById[item.mediaId]
+                ?: restoredQueue.getOrNull(rawIdx)?.takeIf { it.id == item.mediaId }
+                ?: item.toTrackOrNull()
+        } ?: restoredQueue.getOrNull(rawIdx)
+
+        val safeIndex = if (activeTrack != null) {
+            rawIdx.takeIf { it in restoredQueue.indices && restoredQueue[it].id == activeTrack.id }
+                ?: restoredQueue.indexOfFirst { it.id == activeTrack.id }
+        } else {
+            -1
+        }
+
+        val duration = c.duration.takeIf { it > 0L } ?: activeTrack?.durationMs ?: 0L
+        val mappedRepeat = when (c.repeatMode) {
+            Player.REPEAT_MODE_ALL -> RepeatModeUi.ALL
+            Player.REPEAT_MODE_ONE -> RepeatModeUi.ONE
+            else -> RepeatModeUi.OFF
+        }
+
+        _uiState.update { prev ->
+            prev.copy(
+                queue = restoredQueue,
+                currentIndex = safeIndex,
+                currentTrack = activeTrack,
+                isPlaying = c.isPlaying,
                 positionMs = c.currentPosition.coerceAtLeast(0L),
-                isPlaying = c.isPlaying
+                durationMs = duration,
+                shuffleEnabled = c.shuffleModeEnabled,
+                repeatMode = mappedRepeat,
+                playbackSpeed = c.playbackParameters.speed
             )
+        }
+
+        if (c.isPlaying) {
+            startPositionPolling()
+        } else {
+            stopPositionPolling()
         }
     }
 
@@ -252,7 +325,6 @@ class PlayerController(
                         durationMs = duration
                     )
                 }
-                // 120ms agar transisi lirik .lrc terasa rapat & sinkron real-time
                 delay(120L)
             }
         }
@@ -273,23 +345,51 @@ class PlayerController(
     }
 
     private fun Track.toMediaItem(): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist)
-            .setAlbumTitle(album)
-            .build()
-        val builder = MediaItem.Builder()
-            .setMediaId(id)
-            .setUri(contentUri)
-            .setMediaMetadata(metadata)
-
-        // Hindari MIME type ngawur dari MediaStore; biarkan ExoPlayer membaca header file
-        if (mimeType != null &&
-            mimeType.startsWith("audio/") &&
-            !mimeType.contains("unknown", ignoreCase = true)
-        ) {
-            builder.setMimeType(mimeType)
+        val parsedUri = Uri.parse(contentUri.toString())
+        val extras = Bundle().apply {
+            putLong("durationMs", durationMs)
+            putString("extension", extension)
+            putString("mimeType", mimeType)
+            putLong("dateAddedSec", dateAddedSec)
+            putString("contentUri", parsedUri.toString())
         }
-        return builder.build()
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(parsedUri)
+            .setRequestMetadata(
+                MediaItem.RequestMetadata.Builder()
+                    .setMediaUri(parsedUri)
+                    .build()
+            )
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setExtras(extras)
+                    .build()
+            )
+            .build()
+    }
+
+    private fun MediaItem.toTrackOrNull(): Track? {
+        val meta = mediaMetadata
+        val extras = meta.extras
+        val rawUri = extras?.getString("contentUri")
+            ?: requestMetadata.mediaUri?.toString()
+            ?: localConfiguration?.uri?.toString()
+            ?: return null
+
+        return Track(
+            id = mediaId.ifBlank { rawUri },
+            title = meta.title?.toString().orEmpty().ifBlank { "Tanpa Judul" },
+            artist = meta.artist?.toString().orEmpty().ifBlank { "Artis Tidak Dikenal" },
+            album = meta.albumTitle?.toString().orEmpty(),
+            durationMs = extras?.getLong("durationMs") ?: 0L,
+            contentUri = Uri.parse(rawUri),
+            extension = extras?.getString("extension").orEmpty(),
+            mimeType = extras?.getString("mimeType").orEmpty(),
+            dateAddedSec = extras?.getLong("dateAddedSec") ?: 0L
+        )
     }
 }

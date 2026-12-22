@@ -63,6 +63,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.primadev.musicplay.data.LoadedLyrics
@@ -70,6 +71,7 @@ import com.primadev.musicplay.data.LrcParser
 import com.primadev.musicplay.ui.theme.LocalGlassPalette
 import com.primadev.musicplay.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 @Composable
 fun SyncedLyricsView(
@@ -83,7 +85,12 @@ fun SyncedLyricsView(
     onImportSingleLrc: () -> Unit,
     onImportBulkLrc: () -> Unit,
     onRemoveCustomLrc: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showUtilityBar: Boolean = true,
+    topContentPadding: Dp = 56.dp,
+    bottomContentPadding: Dp = 140.dp,
+    followButtonBottomPadding: Dp = 12.dp,
+    utilityBarBottomPadding: Dp = 6.dp
 ) {
     val g = LocalGlassPalette.current
     val haptic = LocalHapticFeedback.current
@@ -105,7 +112,9 @@ fun SyncedLyricsView(
                     EmptyLyricsCard(
                         onImportSingleLrc = onImportSingleLrc,
                         onImportBulkLrc = onImportBulkLrc,
-                        modifier = Modifier.align(Alignment.Center)
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(top = 24.dp, bottom = 24.dp)
                     )
                 }
 
@@ -127,13 +136,11 @@ fun SyncedLyricsView(
                     var isAutoScrollPaused by remember(trackKey) { mutableStateOf(false) }
                     var viewportHeightPx by remember { mutableIntStateOf(0) }
 
-                    // Reset posisi saat ganti lagu
                     LaunchedEffect(trackKey) {
                         isAutoScrollPaused = false
                         listState.scrollToItem(0)
                     }
 
-                    // Jika pengguna menggeser lirik manual, jeda auto-scroll selama 3,2 detik
                     LaunchedEffect(isDragged) {
                         if (isDragged) {
                             isAutoScrollPaused = true
@@ -143,11 +150,10 @@ fun SyncedLyricsView(
                         }
                     }
 
-                    // Auto-scroll lembut memosisikan baris aktif ~32% dari tepi atas
                     LaunchedEffect(activeIndex, isAutoScrollPaused, viewportHeightPx) {
                         if (!parsed.isSynced || isAutoScrollPaused || activeIndex < 0) return@LaunchedEffect
                         val targetOffset = if (viewportHeightPx > 0) {
-                            -(viewportHeightPx * 0.30f).toInt()
+                            -(viewportHeightPx * 0.34f).toInt()
                         } else {
                             0
                         }
@@ -160,16 +166,21 @@ fun SyncedLyricsView(
                     val edgeFadeBrush = remember {
                         Brush.verticalGradient(
                             0.0f to Color.Transparent,
-                            0.11f to Color.Black,
-                            0.86f to Color.Black,
+                            0.14f to Color.Black,
+                            0.84f to Color.Black,
                             1.0f to Color.Transparent
                         )
                     }
 
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(top = 56.dp, bottom = 140.dp, start = 4.dp, end = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(
+                            top = topContentPadding,
+                            bottom = bottomContentPadding,
+                            start = 4.dp,
+                            end = 4.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .onGloballyPositioned { viewportHeightPx = it.size.height }
@@ -190,8 +201,8 @@ fun SyncedLyricsView(
                             val targetColor = when {
                                 !parsed.isSynced -> g.textPrimary.copy(alpha = 0.88f)
                                 isActive -> g.textPrimary
-                                isPast -> g.textPrimary.copy(alpha = 0.34f)
-                                else -> g.textPrimary.copy(alpha = 0.44f)
+                                isPast -> g.textPrimary.copy(alpha = 0.32f)
+                                else -> g.textPrimary.copy(alpha = 0.42f)
                             }
                             val textColor by animateColorAsState(
                                 targetValue = targetColor,
@@ -222,8 +233,8 @@ fun SyncedLyricsView(
                                 Text(
                                     text = if (isInstrumental) "•  •  •" else line.text,
                                     color = if (isInstrumental && isActive) g.accent else textColor,
-                                    fontSize = if (isInstrumental) 18.sp else if (parsed.isSynced) 22.sp else 18.sp,
-                                    lineHeight = if (parsed.isSynced) 30.sp else 27.sp,
+                                    fontSize = if (isInstrumental) 18.sp else if (parsed.isSynced) 23.sp else 18.sp,
+                                    lineHeight = if (parsed.isSynced) 32.sp else 27.sp,
                                     fontWeight = when {
                                         isActive -> FontWeight.Bold
                                         !parsed.isSynced -> FontWeight.Medium
@@ -239,14 +250,13 @@ fun SyncedLyricsView(
                         }
                     }
 
-                    // Tombol kapsul muncul hanya ketika user menggeser lirik menjauh dari baris aktif
                     androidx.compose.animation.AnimatedVisibility(
                         visible = parsed.isSynced && isAutoScrollPaused && activeIndex >= 0,
                         enter = fadeIn() + scaleIn(initialScale = 0.9f),
                         exit = fadeOut() + scaleOut(targetScale = 0.9f),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 12.dp)
+                            .padding(bottom = followButtonBottomPadding)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -274,14 +284,14 @@ fun SyncedLyricsView(
             }
         }
 
-        // Bar mini pengaturan .lrc tepat di atas scrubber (hanya tampil saat lirik terisi)
-        if (loadedLyrics != null) {
+        // Disembunyikan saat mode full-screen lirik agar layar benar-benar bersih (long-press Dynamic Island untuk memunculkannya)
+        if (loadedLyrics != null && showUtilityBar) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 6.dp)
+                    .padding(top = 4.dp, bottom = utilityBarBottomPadding)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -327,14 +337,13 @@ fun SyncedLyricsView(
                     }
                 }
 
-                // Kontrol offset sinkronisasi manual (+/- 0,5 detik)
                 if (loadedLyrics.parsed.isSynced) {
                     val secText = remember(loadedLyrics.manualOffsetMs) {
                         val s = loadedLyrics.manualOffsetMs / 1000f
                         when {
                             loadedLyrics.manualOffsetMs == 0L -> "0.0s"
-                            s > 0f -> String.format("+%.1fs", s)
-                            else -> String.format("%.1fs", s)
+                            s > 0f -> String.format(Locale.US, "+%.1fs", s)
+                            else -> String.format(Locale.US, "%.1fs", s)
                         }
                     }
 

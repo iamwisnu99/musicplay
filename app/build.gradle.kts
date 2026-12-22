@@ -57,4 +57,7 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
     implementation("androidx.media3:media3-extractor:$media3Version")
+
+    // Cek versi stabil terbaru lottie-compose di Android Studio / Maven Central
+    implementation("com.airbnb.android:lottie-compose:6.7.1")
 }

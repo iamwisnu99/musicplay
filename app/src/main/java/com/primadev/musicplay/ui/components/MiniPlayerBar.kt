@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +53,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -93,6 +93,7 @@ fun MiniPlayerBar(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val artwork = rememberAlbumArtwork(track, targetSizePx = 160)
+    val pillShape = RoundedCornerShape(32.dp)
 
     val currentOnSkipNext by rememberUpdatedState(onSkipNext)
     val currentOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
@@ -150,14 +151,12 @@ fun MiniPlayerBar(
                 animationSpec = tween(durationMillis = 105, easing = FastOutLinearInEasing)
             )
 
-            // Kiri (negatif) = lagu berikutnya, kanan (positif) = lagu sebelumnya
             if (direction < 0f) {
                 currentOnSkipNext()
             } else {
                 currentOnSkipPrevious()
             }
 
-            // Muncul halus dari sisi berlawanan
             dragOffsetX.snapTo(-direction * slideEnterPx)
             launch {
                 transitionFade.animateTo(
@@ -191,7 +190,6 @@ fun MiniPlayerBar(
                     totalDragPx = overSlop
                 } ?: return@awaitEachGesture
 
-                // Hentikan animasi settle sebelumnya jika jari langsung menyergap lagi
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     dragOffsetX.stop()
                     transitionFade.snapTo(1f)
@@ -261,9 +259,10 @@ fun MiniPlayerBar(
         g.textPrimary.copy(alpha = 0.12f)
     }
     val ringActiveColor = if (isPlaying) g.accent else g.accent.copy(alpha = 0.58f)
+    val textSlotWidth = (expandedContentWidth - 64.dp).coerceAtLeast(1.dp)
 
     LiquidGlassSurface(
-        shape = RoundedCornerShape(32.dp),
+        shape = pillShape,
         strong = true,
         blurRadius = 24.dp,
         elevation = 16.dp,
@@ -284,7 +283,6 @@ fun MiniPlayerBar(
                     )
                 }
             }
-            // clickable dipasang sebelum swipeModifier agar event drag horizontal membatalkan tap
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -298,13 +296,12 @@ fun MiniPlayerBar(
             }
             .then(swipeModifier)
     ) {
-        // Lebar dikunci ke expandedContentWidth agar konten tidak reflow saat morphing
         Box(
             modifier = Modifier
-                .requiredWidth(expandedContentWidth)
-                .fillMaxHeight()
+                .fillMaxSize()
+                .clip(pillShape)
         ) {
-            // Ikon petunjuk "Sebelumnya" di tepi kiri (muncul hanya saat ditarik ke kanan)
+            // Ikon petunjuk "Sebelumnya" di kiri (hanya tampil saat swipe ke kanan)
             Icon(
                 imageVector = Icons.Rounded.SkipPrevious,
                 contentDescription = null,
@@ -329,7 +326,7 @@ fun MiniPlayerBar(
                     }
             )
 
-            // Ikon petunjuk "Berikutnya" di tepi kanan (muncul hanya saat ditarik ke kiri)
+            // Ikon petunjuk "Berikutnya" di kanan (hanya tampil saat swipe ke kiri)
             Icon(
                 imageVector = Icons.Rounded.SkipNext,
                 contentDescription = null,
@@ -354,9 +351,8 @@ fun MiniPlayerBar(
                     }
             )
 
-            // Konten utama mini player yang ikut meluncur elastis saat di-swipe
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // Konten utama yang ikut meluncur elastis saat swipe
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -365,81 +361,97 @@ fun MiniPlayerBar(
                         val dragDim = (abs(dx) / visualTriggerPx).coerceIn(0f, 1f) * 0.24f
                         alpha = (1f - dragDim) * transitionFade.value
                     }
-                    .padding(start = 6.dp, end = 14.dp)
             ) {
-                // Cover bulat 44dp + cincin progres tipis 2dp
+                // Slot cover bulat 64x64: selalu tepat di x = 0, dead-center saat menyusut jadi lingkaran!
                 Box(
-                    modifier = Modifier.size(52.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(64.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val strokePx = 2.dp.toPx()
-                        val inset = strokePx / 2f
-                        val arcSize = Size(size.width - strokePx, size.height - strokePx)
-                        drawArc(
-                            color = ringTrackColor,
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(width = strokePx)
-                        )
-                        if (progress > 0.002f) {
+                    Box(
+                        modifier = Modifier.size(52.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokePx = 2.dp.toPx()
+                            val inset = strokePx / 2f
+                            val arcSize = Size(size.width - strokePx, size.height - strokePx)
                             drawArc(
-                                color = ringActiveColor,
-                                startAngle = -90f,
-                                sweepAngle = 360f * progress,
+                                color = ringTrackColor,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
                                 useCenter = false,
                                 topLeft = Offset(inset, inset),
                                 size = arcSize,
-                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                style = Stroke(width = strokePx)
                             )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(g.accent.copy(alpha = 0.35f), g.auraA)
+                            if (progress > 0.002f) {
+                                drawArc(
+                                    color = ringActiveColor,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * progress,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = arcSize,
+                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
                                 )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (artwork != null) {
-                            Image(
-                                bitmap = artwork,
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = if (g.isDark) Color.White.copy(alpha = 0.85f) else g.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(g.accent.copy(alpha = 0.35f), g.auraA)
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (artwork != null) {
+                                Image(
+                                    bitmap = artwork,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = if (g.isDark) Color.White.copy(alpha = 0.85f) else g.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(Modifier.width(10.dp))
-
-                // Judul, artis, serta waktu progress & total
+                // Judul, artis, & waktu mulai/total: dikunci di x = 64.dp (tanpa requiredWidth!)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .weight(1f)
+                        .align(Alignment.CenterStart)
+                        .padding(start = 64.dp)
+                        .fillMaxHeight()
+                        .layout { measurable, constraints ->
+                            val targetPx = textSlotWidth.roundToPx().coerceAtLeast(1)
+                            val placeable = measurable.measure(
+                                constraints.copy(minWidth = targetPx, maxWidth = targetPx)
+                            )
+                            layout(constraints.maxWidth, placeable.height) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
                         .graphicsLayer {
                             val e = expandProgressProvider().coerceIn(0f, 1f)
-                            val reveal = ((e - 0.30f) / 0.55f).coerceIn(0f, 1f)
+                            val reveal = ((e - 0.25f) / 0.55f).coerceIn(0f, 1f)
                             alpha = reveal
                             translationX = (1f - reveal) * -10.dp.toPx()
                         }
+                        .padding(end = 14.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(

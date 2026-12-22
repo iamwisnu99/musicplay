@@ -1,5 +1,6 @@
 package com.primadev.musicplay
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
@@ -9,10 +10,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import com.primadev.musicplay.playback.MusicPlaybackService
 import com.primadev.musicplay.ui.MusicPlayApp
 import com.primadev.musicplay.ui.theme.MusicPlayTheme
 
 class MainActivity : ComponentActivity() {
+
+    private var openNowPlayingSignal by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Awal transparan mutlak sebelum setContent
         enableEdgeToEdge(
@@ -29,8 +37,13 @@ class MainActivity : ComponentActivity() {
 
         // Pastikan Android 10+ (API 29+) tidak menambahkan scrim pada 3-button nav
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
             window.isStatusBarContrastEnforced = false
             window.isNavigationBarContrastEnforced = false
+        }
+
+        if (savedInstanceState == null) {
+            handleNotificationIntent(intent)
         }
 
         setContent {
@@ -51,6 +64,7 @@ class MainActivity : ComponentActivity() {
                     navigationBarStyle = barStyle
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    @Suppress("DEPRECATION")
                     window.isStatusBarContrastEnforced = false
                     window.isNavigationBarContrastEnforced = false
                 }
@@ -58,8 +72,21 @@ class MainActivity : ComponentActivity() {
             }
 
             MusicPlayTheme(darkTheme = isDark) {
-                MusicPlayApp()
+                MusicPlayApp(openNowPlayingSignal = openNowPlayingSignal)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(incoming: Intent?) {
+        if (incoming?.getBooleanExtra(MusicPlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true) {
+            incoming.removeExtra(MusicPlaybackService.EXTRA_OPEN_NOW_PLAYING)
+            openNowPlayingSignal++
         }
     }
 }

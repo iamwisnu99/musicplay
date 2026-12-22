@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.primadev.musicplay.data.AuraColors
+import com.primadev.musicplay.data.FavoriteStateBridge
 import com.primadev.musicplay.data.LibraryPrefsStore
 import com.primadev.musicplay.data.LibraryTab
 import com.primadev.musicplay.data.MediaStoreScanner
@@ -64,10 +65,15 @@ import com.primadev.musicplay.data.rememberArtworkColorSeed
 import com.primadev.musicplay.data.toAuraColors
 import com.primadev.musicplay.playback.PlayerController
 import com.primadev.musicplay.ui.components.AdaptivePlayerDock
-import com.primadev.musicplay.ui.components.DynamicIslandToast
+import com.primadev.musicplay.ui.components.DynamicIslandToastHost
+import com.primadev.musicplay.ui.components.IslandToastTone
+import com.primadev.musicplay.ui.components.LocalIslandToast
+import com.primadev.musicplay.ui.components.rememberDynamicIslandToastHostState
 import com.primadev.musicplay.ui.screens.DrillCollection
 import com.primadev.musicplay.ui.screens.LibraryScreen
 import com.primadev.musicplay.ui.screens.NowPlayingSheet
+import com.primadev.musicplay.ui.screens.OnboardingFlow
+import com.primadev.musicplay.ui.screens.OnboardingPrefs
 import com.primadev.musicplay.ui.theme.AmbientLiquidBackdrop
 import com.primadev.musicplay.ui.theme.DynamicAuraState
 import com.primadev.musicplay.ui.theme.GlassBackdropState
@@ -77,16 +83,21 @@ import com.primadev.musicplay.ui.theme.recordLiquidBackdrop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.roundToInt
 
 @Composable
-fun MusicPlayApp() {
+fun MusicPlayApp(
+    openNowPlayingSignal: Int = 0
+) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val g = LocalGlassPalette.current
 
-    val store = remember { LibraryPrefsStore(context) }
-    val playerController = remember { PlayerController(context, scope) }
+    val store = remember(appContext) { LibraryPrefsStore(appContext) }
+    val playerController = remember(appContext) { PlayerController(appContext, scope) }
     val playerState by playerController.uiState.collectAsState()
+    val bridgedFavorites by FavoriteStateBridge.favorites.collectAsState()
 
     val backdropLayer = rememberGraphicsLayer()
     val backdropState = remember { GlassBackdropState(backdropLayer) }
@@ -99,6 +110,8 @@ fun MusicPlayApp() {
         }
     }
 
+    val islandToastState = rememberDynamicIslandToastHostState()
+
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, audioPermission) ==
@@ -106,9 +119,14 @@ fun MusicPlayApp() {
         )
     }
 
+    val onboardingCompletedAtLaunch = remember { OnboardingPrefs.isCompleted(appContext) }
+    var showOnboardingOverlay by remember { mutableStateOf(openNowPlayingSignal <= 0) }
+    var revealLibraryUnderlay by remember { mutableStateOf(openNowPlayingSignal > 0) }
+
     var isScanning by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var storedData by remember { mutableStateOf(StoredLibraryData()) }
+    var favoritesSyncedFromLoad by remember { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(
         initialPage = LibraryTab.SONGS.ordinal,
@@ -123,7 +141,6 @@ fun MusicPlayApp() {
     var drillCollection by remember { mutableStateOf<DrillCollection?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
-    // true = nav menyusut jadi lingkaran "<" + mini player penuh; false = nav ikon-saja + mini player cover bulat
     var isMiniPlayerExpanded by remember { mutableStateOf(true) }
 
     val hasActiveTrack = playerState.currentTrack != null
@@ -133,50 +150,75 @@ fun MusicPlayApp() {
         }
     }
 
-    // Satu sumber kebenaran gerak NowPlayingSheet, depth latar, & morphing dock bawah
     val sheetProgress = remember { Animatable(1f) }
     var sheetVelocity by remember { mutableFloatStateOf(0f) }
-    val bgCornerShapes = remember { Array(29) { RoundedCornerShape(it.dp) } }
+    val bgCornerShapes = remember { Array(57) { RoundedCornerShape((it * 0.5f).dp) } }
     val isSheetOpenOrClosing by remember {
         derivedStateOf { showNowPlaying || sheetProgress.value < 0.999f }
+    }
+
+    // Jika dibuka dari klik notifikasi -> langsung lewati splash & buka Now Playing
+    var pendingOpenNowPlaying by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openNowPlayingSignal) {
+        if (openNowPlayingSignal > 0) {
+            showOnboardingOverlay = false
+            revealLibraryUnderlay = true
+            pendingOpenNowPlaying = true
+        }
+    }
+
+    LaunchedEffect(pendingOpenNowPlaying, hasActiveTrack) {
+        if (!pendingOpenNowPlaying) return@LaunchedEffect
+        if (hasActiveTrack) {
+            isMiniPlayerExpanded = true
+            sheetVelocity = 0f
+            showNowPlaying = true
+            pendingOpenNowPlaying = false
+        } else {
+            delay(2_000L)
+            pendingOpenNowPlaying = false
+        }
     }
 
     var createPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var pendingTrackForPlaylist by remember { mutableStateOf<Track?>(null) }
 
-    var activeToast by remember { mutableStateOf<String?>(null) }
-
     LaunchedEffect(showNowPlaying, hasActiveTrack) {
         val canShow = showNowPlaying && hasActiveTrack
-        val initVel = sheetVelocity
+        val initVel = sheetVelocity.coerceIn(-4.5f, 4.5f)
         sheetVelocity = 0f
         if (canShow) {
+            if (sheetProgress.value >= 0.995f) {
+                withFrameNanos { }
+            }
             sheetProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow,
-                    visibilityThreshold = 0.001f
+                    dampingRatio = 0.92f,
+                    stiffness = 92f,
+                    visibilityThreshold = 0.0005f
                 ),
                 initialVelocity = initVel
             )
         } else if (!hasActiveTrack) {
             sheetProgress.snapTo(1f)
         } else if (sheetProgress.value < 0.999f) {
+            val closeStiffness = if (initVel > 1.2f) 118f else 90f
             sheetProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
-                    dampingRatio = 0.92f,
-                    stiffness = Spring.StiffnessMedium,
-                    visibilityThreshold = 0.001f
+                    dampingRatio = 0.94f,
+                    stiffness = closeStiffness,
+                    visibilityThreshold = 0.0005f
                 ),
                 initialVelocity = initVel.coerceAtLeast(0f)
             )
         }
     }
 
-    // --- Mesin Warna Aura Dinamis (0 recomposition selama morphing) ---
+    // --- Mesin Warna Aura Dinamis ---
     val activeArtworkSeed by rememberArtworkColorSeed(playerState.currentTrack)
     val defaultAura = remember(g.auraA, g.auraB) {
         AuraColors(
@@ -222,18 +264,21 @@ fun MusicPlayApp() {
     }
 
     var isFirstAuraFrame by remember { mutableStateOf(true) }
-    LaunchedEffect(targetAura, showNowPlaying) {
+    var lastBackdropAura by remember { mutableStateOf(targetAura) }
+    LaunchedEffect(targetAura, isSheetOpenOrClosing) {
         if (isFirstAuraFrame) {
             isFirstAuraFrame = false
+            lastBackdropAura = targetAura
             return@LaunchedEffect
         }
-        if (showNowPlaying) return@LaunchedEffect
+        if (isSheetOpenOrClosing || targetAura == lastBackdropAura) return@LaunchedEffect
         val start = System.nanoTime()
         while (System.nanoTime() - start < 1_220_000_000L) {
             withFrameNanos {
                 backdropState.animTick++
             }
         }
+        lastBackdropAura = targetAura
     }
 
     fun persist(next: StoredLibraryData) {
@@ -256,26 +301,43 @@ fun MusicPlayApp() {
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(playerController) {
         playerController.connect()
         onDispose { playerController.release() }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(playerController) {
         playerController.toasts.collect { msg ->
-            activeToast = msg
-        }
-    }
-    LaunchedEffect(activeToast) {
-        if (activeToast != null) {
-            delay(2_400L)
-            activeToast = null
+            islandToastState.show(msg, tone = resolveToastTone(msg))
         }
     }
 
+    // Muat data pustaka & sinkronkan dengan FavoriteStateBridge (menangkap toggle dari notifikasi)
     LaunchedEffect(hasPermission) {
-        storedData = store.load()
-        if (hasPermission) scanAllAudio()
+        val loaded = store.load()
+        val resolvedFavs = FavoriteStateBridge.resolveOnAppLoad(appContext, loaded.favorites)
+        if (resolvedFavs != loaded.favorites) {
+            persist(loaded.copy(favorites = resolvedFavs))
+        } else {
+            storedData = loaded
+        }
+        favoritesSyncedFromLoad = true
+        playerController.refreshNotificationFavorite()
+        if (hasPermission && revealLibraryUnderlay) scanAllAudio()
+    }
+
+    LaunchedEffect(revealLibraryUnderlay, hasPermission) {
+        if (revealLibraryUnderlay && hasPermission && tracks.isEmpty() && !isScanning) {
+            scanAllAudio()
+        }
+    }
+
+    // Jika user mengetuk ikon Favorit di notifikasi saat aplikasi sedang terbuka -> update UI instan
+    LaunchedEffect(bridgedFavorites, favoritesSyncedFromLoad) {
+        if (!favoritesSyncedFromLoad) return@LaunchedEffect
+        if (bridgedFavorites != storedData.favorites) {
+            persist(storedData.copy(favorites = bridgedFavorites))
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -318,7 +380,7 @@ fun MusicPlayApp() {
         }
     }
 
-    BackHandler(enabled = showNowPlaying || drillCollection != null) {
+    BackHandler(enabled = !showOnboardingOverlay && (showNowPlaying || drillCollection != null)) {
         if (showNowPlaying) {
             sheetVelocity = 0f
             showNowPlaying = false
@@ -336,89 +398,116 @@ fun MusicPlayApp() {
             nextFavs.add(track.id)
             true
         }
-        persist(storedData.copy(favorites = nextFavs))
+        val frozen = nextFavs.toSet()
+        FavoriteStateBridge.replaceAll(appContext, frozen)
+        persist(storedData.copy(favorites = frozen))
+        playerController.refreshNotificationFavorite()
         playerController.emitToast(if (added) "Ditambahkan ke Favorit" else "Dihapus dari Favorit")
     }
 
-    CompositionLocalProvider(LocalGlassBackdrop provides backdropState) {
+    CompositionLocalProvider(
+        LocalGlassBackdrop provides backdropState,
+        LocalIslandToast provides islandToastState
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val openFactor = 1f - sheetProgress.value.coerceIn(0f, 1f)
-                        val s = 1f - 0.07f * openFactor
-                        scaleX = s
-                        scaleY = s
-                        val cornerIdx = (openFactor * 28f).toInt().coerceIn(0, 28)
-                        shape = bgCornerShapes[cornerIdx]
-                        clip = cornerIdx > 0
-                    }
-            ) {
-                AmbientLiquidBackdrop(
-                    auraState = dynamicAuraState,
-                    modifier = Modifier.recordLiquidBackdrop(backdropState)
+            if (revealLibraryUnderlay) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val openFactor = 1f - sheetProgress.value.coerceIn(0f, 1f)
+                            val s = 1f - 0.065f * openFactor
+                            scaleX = s
+                            scaleY = s
+                            val cornerIdx = (openFactor * 56f).roundToInt().coerceIn(0, 56)
+                            shape = bgCornerShapes[cornerIdx]
+                            clip = cornerIdx > 0
+                        }
                 ) {
-                    LibraryScreen(
-                        pagerState = pagerState,
-                        hasPermission = hasPermission,
-                        isScanning = isScanning,
-                        tracks = tracks,
-                        favorites = storedData.favorites,
-                        playlists = storedData.playlists,
-                        selectedTab = selectedTab,
-                        searchQuery = searchQuery,
-                        sortOrder = sortOrder,
-                        activeTrackId = playerState.currentTrack?.id,
-                        isPlaying = playerState.isPlaying,
-                        hasMiniPlayer = hasActiveTrack,
-                        drillCollection = drillCollection,
-                        onRequestPermission = {
-                            val perms = buildList {
-                                add(audioPermission)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    add(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            }.toTypedArray()
-                            permissionLauncher.launch(perms)
-                        },
-                        onSearchQueryChange = { searchQuery = it },
-                        onSortOrderChange = { sortOrder = it },
-                        onRescan = {
-                            scanAllAudio()
-                            playerController.emitToast("Memindai ulang audio...")
-                        },
-                        onImportAudioFiles = {
-                            importFilesLauncher.launch(arrayOf("*/*"))
-                        },
-                        onPlayQueue = { list, idx ->
-                            isMiniPlayerExpanded = true
-                            playerController.playQueue(list, idx)
-                        },
-                        onToggleFavorite = ::toggleFavorite,
-                        onPlayNext = { playerController.playNext(it) },
-                        onOpenAddToPlaylist = { pendingTrackForPlaylist = it },
-                        onOpenCreatePlaylist = {
-                            newPlaylistName = ""
-                            createPlaylistDialog = true
-                        },
-                        onDeletePlaylist = { playlist ->
-                            persist(
-                                storedData.copy(
-                                    playlists = storedData.playlists.filterNot { it.id == playlist.id }
+                    AmbientLiquidBackdrop(
+                        auraState = dynamicAuraState,
+                        modifier = Modifier.recordLiquidBackdrop(backdropState)
+                    ) {
+                        LibraryScreen(
+                            pagerState = pagerState,
+                            hasPermission = hasPermission,
+                            isScanning = isScanning,
+                            tracks = tracks,
+                            favorites = storedData.favorites,
+                            playlists = storedData.playlists,
+                            selectedTab = selectedTab,
+                            searchQuery = searchQuery,
+                            sortOrder = sortOrder,
+                            activeTrackId = playerState.currentTrack?.id,
+                            isPlaying = playerState.isPlaying,
+                            hasMiniPlayer = hasActiveTrack,
+                            drillCollection = drillCollection,
+                            onRequestPermission = {
+                                val perms = buildList {
+                                    add(audioPermission)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        add(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                }.toTypedArray()
+                                permissionLauncher.launch(perms)
+                            },
+                            onSearchQueryChange = { searchQuery = it },
+                            onSortOrderChange = { sortOrder = it },
+                            onRescan = {
+                                scanAllAudio()
+                                playerController.emitToast("Memindai ulang audio...")
+                            },
+                            onImportAudioFiles = {
+                                importFilesLauncher.launch(arrayOf("*/*"))
+                            },
+                            onPlayQueue = { list, idx ->
+                                isMiniPlayerExpanded = true
+                                playerController.playQueue(list, idx)
+                            },
+                            onToggleFavorite = ::toggleFavorite,
+                            onPlayNext = { playerController.playNext(it) },
+                            onOpenAddToPlaylist = { pendingTrackForPlaylist = it },
+                            onOpenCreatePlaylist = {
+                                newPlaylistName = ""
+                                createPlaylistDialog = true
+                            },
+                            onDeletePlaylist = { playlist ->
+                                persist(
+                                    storedData.copy(
+                                        playlists = storedData.playlists.filterNot { it.id == playlist.id }
+                                    )
                                 )
-                            )
-                            playerController.emitToast("Playlist dihapus")
-                        },
-                        onOpenDrill = { drillCollection = it }
-                    )
+                                playerController.emitToast("Playlist dihapus")
+                            },
+                            onOpenDrill = { drillCollection = it }
+                        )
+                    }
+
+                    if (isSheetOpenOrClosing) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    val dimAlpha = 0.28f * (1f - sheetProgress.value.coerceIn(0f, 1f))
+                                    if (dimAlpha > 0.003f) {
+                                        drawRect(Color.Black.copy(alpha = dimAlpha))
+                                    }
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    sheetVelocity = 0f
+                                    showNowPlaying = false
+                                }
+                        )
+                    }
                 }
 
-                // Satu baris adaptif: Nav & Mini Player berdampingan + tersinkron dengan drag NowPlayingSheet
                 AdaptivePlayerDock(
                     selectedTab = selectedTab,
                     pagePositionProvider = {
@@ -458,57 +547,65 @@ fun MusicPlayApp() {
                         .padding(bottom = 10.dp)
                 )
 
-                if (isSheetOpenOrClosing) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .drawBehind {
-                                val dimAlpha = 0.28f * (1f - sheetProgress.value.coerceIn(0f, 1f))
-                                if (dimAlpha > 0.003f) {
-                                    drawRect(Color.Black.copy(alpha = dimAlpha))
-                                }
-                            }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                sheetVelocity = 0f
-                                showNowPlaying = false
-                            }
+                if (isSheetOpenOrClosing && playerState.currentTrack != null) {
+                    NowPlayingSheet(
+                        state = playerState,
+                        isFavorite = playerState.currentTrack?.id in storedData.favorites,
+                        sheetProgress = sheetProgress,
+                        auraState = dynamicAuraState,
+                        onDismiss = {
+                            sheetVelocity = 0f
+                            showNowPlaying = false
+                        },
+                        onDismissWithVelocity = { normalizedVelocity ->
+                            sheetVelocity = normalizedVelocity
+                            showNowPlaying = false
+                        },
+                        onTogglePlayPause = { playerController.togglePlayPause() },
+                        onSkipNext = { playerController.skipNext() },
+                        onSkipPrevious = { playerController.skipPrevious() },
+                        onSeekTo = { playerController.seekTo(it) },
+                        onToggleShuffle = { playerController.toggleShuffle() },
+                        onCycleRepeat = { playerController.cycleRepeatMode() },
+                        onToggleFavorite = ::toggleFavorite,
+                        onJumpToQueueIndex = { playerController.jumpToQueueIndex(it) },
+                        onSetSpeed = { playerController.setPlaybackSpeed(it) },
+                        onSetSleepTimer = { playerController.setSleepTimer(it) },
+                        onAddToPlaylist = { pendingTrackForPlaylist = it },
+                        onShowToast = { msg ->
+                            islandToastState.show(msg, tone = resolveToastTone(msg))
+                        }
                     )
                 }
             }
 
-            if (isSheetOpenOrClosing && playerState.currentTrack != null) {
-                NowPlayingSheet(
-                    state = playerState,
-                    isFavorite = playerState.currentTrack?.id in storedData.favorites,
-                    sheetProgress = sheetProgress,
-                    auraState = dynamicAuraState,
-                    onDismiss = {
-                        sheetVelocity = 0f
-                        showNowPlaying = false
+            if (showOnboardingOverlay) {
+                OnboardingFlow(
+                    audioPermission = audioPermission,
+                    alreadyCompleted = onboardingCompletedAtLaunch,
+                    hasAudioPermissionInitial = hasPermission,
+                    onRequestLibraryReveal = {
+                        hasPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            audioPermission
+                        ) == PackageManager.PERMISSION_GRANTED
+                        revealLibraryUnderlay = true
                     },
-                    onDismissWithVelocity = { normalizedVelocity ->
-                        sheetVelocity = normalizedVelocity
-                        showNowPlaying = false
-                    },
-                    onTogglePlayPause = { playerController.togglePlayPause() },
-                    onSkipNext = { playerController.skipNext() },
-                    onSkipPrevious = { playerController.skipPrevious() },
-                    onSeekTo = { playerController.seekTo(it) },
-                    onToggleShuffle = { playerController.toggleShuffle() },
-                    onCycleRepeat = { playerController.cycleRepeatMode() },
-                    onToggleFavorite = ::toggleFavorite,
-                    onJumpToQueueIndex = { playerController.jumpToQueueIndex(it) },
-                    onSetSpeed = { playerController.setPlaybackSpeed(it) },
-                    onSetSleepTimer = { playerController.setSleepTimer(it) },
-                    onAddToPlaylist = { pendingTrackForPlaylist = it },
-                    onShowToast = { playerController.emitToast(it) }
+                    onFinish = { audioGranted ->
+                        hasPermission = audioGranted || ContextCompat.checkSelfPermission(
+                            context,
+                            audioPermission
+                        ) == PackageManager.PERMISSION_GRANTED
+                        showOnboardingOverlay = false
+                        playerController.refreshNotificationFavorite()
+                    }
                 )
             }
 
-            DynamicIslandToast(message = activeToast)
+            DynamicIslandToastHost(
+                hostState = islandToastState,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 
@@ -594,5 +691,28 @@ fun MusicPlayApp() {
                 }
             }
         )
+    }
+}
+
+private fun resolveToastTone(message: String): IslandToastTone {
+    val lower = message.lowercase()
+    return when {
+        lower.contains("tidak valid") ||
+                lower.contains("terlalu besar") ||
+                lower.contains("gagal") ||
+                lower.contains("error") -> IslandToastTone.ERROR
+
+        lower.contains("belum didukung") ||
+                lower.contains("tidak ada") ||
+                lower.contains("peringatan") -> IslandToastTone.WARNING
+
+        lower.contains("ditambahkan") ||
+                lower.contains("diizinkan") ||
+                lower.contains("tersimpan") ||
+                lower.contains("diimpor") ||
+                lower.contains("dibuat") ||
+                lower.contains("masuk ke") -> IslandToastTone.SUCCESS
+
+        else -> IslandToastTone.INFO
     }
 }
